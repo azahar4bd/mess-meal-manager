@@ -866,6 +866,88 @@ export async function updateMember(
 }
 
 /**
+ * সদস্য নতুন করে যোগ বা পুনরায় সক্রিয় হলে — পূর্ববর্তী মাসগুলোর সর্বশেষ
+ * স্থায়ী তহবিল ব্যালেন্স চলতি (খোলা) মাসে `system:carry-forward` হিসেবে বসিয়ে দিই।
+ *
+ * মাস-ক্লোজের ক্যারি শুধু "সক্রিয় সদস্য কপি" হিসেবে চলে — তাই নিষ্ক্রিয় অবস্থায়
+ * মাস ঘুরে গেলে সদস্য বাদ পড়ে ও ফান্ড-চেইন ভেঙে যায়; পরে সক্রিয় করলেও ফান্ড
+ * স্থায়ী তহবিলে ফিরে আসত না। এই ফাঁক পূরণ করে এই ফাংশনটি।
+ *
+ *  • চলতি মাসে ইতিমধ্যে permanent_fund থাকলে কিছু করে না (ডাবল হবে না)
+ *  • বন্ধ (isClosed) মাসে বা নিষ্ক্রিয় সদস্যে কাজ করে না
+ *  • ব্যর্থ হলেও শূন্য ফেরত — মূল অ্যাকশন আটকে যায় না
+ * @returns যোগ করা হলে ব্যালেন্স, নাহলে 0
+ */
+export async function ensureMemberFundCarry(
+  officeId: string,
+  month: MessMonth,
+  member: Member,
+): Promise<number> {
+  try {
+    if (month.isClosed || member.isActive === false) return 0;
+    const key = (member.name || "").trim().toLowerCase();
+    if (!key) return 0;
+
+    const already = await db
+      .select({ id: deposits.id })
+      .from(deposits)
+      .where(
+        and(
+          eq(deposits.officeId, officeId),
+          eq(deposits.monthId, month.id),
+          eq(deposits.memberId, member.id),
+          eq(deposits.type, "permanent_fund"),
+        ),
+      )
+      .limit(1);
+    if (already.length) return 0;
+
+    const phone = (member.phone ?? "").trim();
+    const months = await listMonths(officeId); // নতুন → পুরনো ক্রম
+    for (const prev of months) {
+      if (prev.year > month.year || (prev.year === month.year && prev.month >= month.month)) continue;
+      const prevMembers = await listMembers(officeId, prev.id);
+      const match = prevMembers.find(
+        (m) => (phone && m.phone && m.phone === phone) || (m.name || "").trim().toLowerCase() === key,
+      );
+      if (!match) continue;
+      const rows = await db
+        .select()
+        .from(deposits)
+        .where(
+          and(
+            eq(deposits.officeId, officeId),
+            eq(deposits.monthId, prev.id),
+            eq(deposits.memberId, match.id),
+            eq(deposits.type, "permanent_fund"),
+          ),
+        );
+      const total = round2(rows.reduce((s, r) => s + toNumber(r.amount), 0));
+      if (total < 1) continue; // এই মাসে ফান্ড নেই — আরও পুরনো মাসে খোঁজুন
+      const prevLabel = `${prev.year}-${String(prev.month).padStart(2, "0")}`;
+      await db.insert(deposits).values({
+        id: cryptoId("dep"),
+        officeId,
+        monthId: month.id,
+        date: isoOfDay(month.year, month.month, 1),
+        day: 1,
+        memberId: member.id,
+        memberName: member.name,
+        amount: String(total),
+        note: `${prevLabel} এর স্থায়ী তহবিল (ক্যারি)`,
+        type: "permanent_fund",
+        createdBy: "system:carry-forward",
+      });
+      return total;
+    }
+    return 0;
+  } catch (err) {
+    console.error("ensureMemberFundCarry failed:", err);
+    return 0;
+  }
+}
+
+/**
  * সদস্য মুছলে তাঁর সব হিসাব-ডেটা মুছে যায়: মিল ও অতিরিক্ত খরচ FK cascade-তে
  * মোছার বদলে স্পষ্টভাবে; জমা/ফান্ড ও তাঁর কেনা (বা নিজ-টাকার) বাজারও মোছা হয়,
  * যাতে মুছে-ফেলা সদস্যের ফান্ড/পাওনা হিসাবে আটকে না থাকে।

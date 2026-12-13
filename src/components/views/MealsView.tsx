@@ -50,6 +50,8 @@ const GridCellInput = React.memo(function GridCellInput({
       value={text}
       placeholder=""
       disabled={disabled}
+      data-gd={day}
+      data-gm={memberId}
       onFocus={() => {
         editing.current = true;
       }}
@@ -66,7 +68,40 @@ const GridCellInput = React.memo(function GridCellInput({
         setText(value > 0 ? String(value) : "");
       }}
       onKeyDown={(e) => {
-        if (e.key === "Enter") e.currentTarget.blur();
+        if (e.key === "Enter") {
+          e.currentTarget.blur();
+          return;
+        }
+        /* অ্যারো-কী → পাশের/উপর-নিচের ঘরে যাওয়া (মাস গ্রিড) */
+        const dd = e.key === "ArrowLeft" ? -1 : e.key === "ArrowRight" ? 1 : 0;
+        const dm = e.key === "ArrowUp" ? -1 : e.key === "ArrowDown" ? 1 : 0;
+        if (!dd && !dm) return;
+        e.preventDefault();
+        const focusCell = (el: HTMLInputElement | null): boolean => {
+          if (!el || el.disabled) return false;
+          el.focus();
+          el.select();
+          return true;
+        };
+        if (dd) {
+          focusCell(
+            document.querySelector<HTMLInputElement>(`input[data-gm="${memberId}"][data-gd="${day + dd}"]`),
+          );
+          return;
+        }
+        /* উপর/নিচ — সারি অনুযায়ী পরবর্তী সক্রিয় ঘর (নিষ্ক্রিয় সদস্য বাদ) */
+        const cells = Array.from(document.querySelectorAll<HTMLInputElement>("input[data-gm]"));
+        const rows: string[] = [];
+        for (const el of cells) {
+          const gm = el.dataset.gm ?? "";
+          if (rows[rows.length - 1] !== gm) rows.push(gm);
+        }
+        const ri = rows.indexOf(memberId);
+        for (let s = 1; s < rows.length; s += 1) {
+          const nr = rows[ri + dm * s];
+          if (nr === undefined) break;
+          if (focusCell(document.querySelector<HTMLInputElement>(`input[data-gm="${nr}"][data-gd="${day}"]`))) break;
+        }
       }}
       aria-label={label}
     />
@@ -439,6 +474,7 @@ export function MealsView() {
                               value={shown}
                               placeholder=""
                               disabled={!canWrite || !member.isActive}
+                              data-day-member={member.id}
                               onFocus={(e) => {
                                 setSelIdx(i);
                                 e.currentTarget.select();
@@ -457,10 +493,26 @@ export function MealsView() {
                                 });
                               }}
                               onKeyDown={(e) => {
-                                /* Enter → সেভ, Tab/Arrow → পরের সদস্য */
+                                /* Enter → সেভ, Arrow ↑↓ → পরের/আগের সদস্য */
                                 if (e.key === "Enter") {
                                   e.preventDefault();
                                   void saveDay();
+                                  return;
+                                }
+                                if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+                                e.preventDefault();
+                                const cells = Array.from(
+                                  document.querySelectorAll<HTMLInputElement>("input[data-day-member]"),
+                                );
+                                const idx = cells.indexOf(e.currentTarget);
+                                const dir = e.key === "ArrowDown" ? 1 : -1;
+                                for (let s = idx + dir; s >= 0 && s < cells.length; s += dir) {
+                                  const t = cells[s];
+                                  if (!t.disabled) {
+                                    t.focus();
+                                    t.select();
+                                    break;
+                                  }
                                 }
                               }}
                               aria-label={`${member.name} মিল`}

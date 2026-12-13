@@ -42,6 +42,7 @@ import {
   deleteMeal,
   deleteMember,
   depositDTO,
+  ensureMemberFundCarry,
   extraDTO,
   findUserByLogin,
   getMember,
@@ -481,7 +482,16 @@ const handlers: Record<string, ActionHandler> = {
       note: str(body.note).slice(0, 200),
       openingDue: Math.max(0, num(body.openingDue, 0)),
     });
-    await logAction(ctx, "member.create", "member", created.id, `নতুন সদস্য: ${name}`, month.id);
+    /* নতুন সদস্যের পূর্বের স্থায়ী তহবিল ইতিহাস থাকলে এ মাসে ক্যারি */
+    const carriedFund = await ensureMemberFundCarry(officeId, month, created);
+    await logAction(
+      ctx,
+      "member.create",
+      "member",
+      created.id,
+      `নতুন সদস্য: ${name}${carriedFund ? ` • স্থায়ী তহবিল ক্যারি ৳${carriedFund}` : ""}`,
+      month.id,
+    );
     return memberDTO(created);
   },
 
@@ -490,7 +500,7 @@ const handlers: Record<string, ActionHandler> = {
     const { officeId, month } = await resolveMonth(ctx, body);
     assertWritable(ctx, month);
     const id = str(body.id);
-    need(await getMember(officeId, id), "সদস্য পাওয়া যায়নি");
+    const before = need(await getMember(officeId, id), "সদস্য পাওয়া যায়নি");
     const patch: Record<string, unknown> = {};
     if (body.name !== undefined) patch.name = str(body.name).slice(0, 80);
     if (body.phone !== undefined) patch.phone = str(body.phone).slice(0, 20);
@@ -499,7 +509,19 @@ const handlers: Record<string, ActionHandler> = {
     if (body.note !== undefined) patch.note = str(body.note).slice(0, 200);
     if (body.openingDue !== undefined) patch.openingDue = Math.max(0, num(body.openingDue, 0));
     const updated = need(await updateMember(officeId, id, patch), "সদস্য হালনাগাদ করা যায়নি");
-    await logAction(ctx, "member.update", "member", id, `সদস্য হালনাগাদ: ${updated.name}`, month.id);
+    /* নিষ্ক্রিয় → সক্রিয় হলে পূর্বের স্থায়ী তহবিল এ মাসে ক্যারি */
+    let carriedFund = 0;
+    if (before.isActive === false && updated.isActive === true) {
+      carriedFund = await ensureMemberFundCarry(officeId, month, updated);
+    }
+    await logAction(
+      ctx,
+      "member.update",
+      "member",
+      id,
+      `সদস্য হালনাগাদ: ${updated.name}${carriedFund ? ` • স্থায়ী তহবিল ক্যারি ৳${carriedFund}` : ""}`,
+      month.id,
+    );
     return memberDTO(updated);
   },
 
